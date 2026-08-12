@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&pause=1000&color=10B981&center=true&vCenter=true&width=900&lines=Realtime+IoT+waste+monitoring+for+UIGM;Citizen+pickup+request+with+mandatory+trash+photo;Collector+completion+with+Before+%2B+After+proof;Admin+monitoring%2C+online+driver+status%2C+and+awareness+messages" alt="Typing intro" />
+  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&pause=1000&color=10B981&center=true&vCenter=true&width=900&lines=Realtime+IoT+waste+monitoring+for;Citizen+pickup+request+with+mandatory+trash+photo;Collector+completion+with+Before+%2B+After+proof;Admin+monitoring%2C+online+driver+status%2C+and+awareness+messages" alt="Typing intro" />
 </p>
 
 <p align="center">
