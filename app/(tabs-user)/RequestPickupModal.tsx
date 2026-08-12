@@ -27,7 +27,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useTaskStore } from '@/stores/taskStore';
 import { useBinStore } from '@/stores/binStore';
 import { SmartBin } from '@/types';
-import { UNIVERSITAS_IGM } from '@/constants/palembangLocations';
+import { UNIVERSITAS_IGM, THESIS_BIN_ID } from '@/constants/palembangLocations';
 import {
   launchCameraAsync,
   launchImageLibraryAsync,
@@ -106,15 +106,11 @@ export default function RequestPickupModal({
     setVolumeHeightCm(String(estimate));
   }, [selectedBin?.id]);
 
-  // Auto-pilih satu-satunya tong UIGM
+  // Selalu 1 tong IoT real
   useEffect(() => {
     if (!visible) return;
-    if (initialBinId && bins.some((b) => b.id === initialBinId)) {
-      setSelectedBinId(initialBinId);
-      return;
-    }
-    if (bins[0]) setSelectedBinId(bins[0].id);
-  }, [visible, initialBinId, bins]);
+    setSelectedBinId(THESIS_BIN_ID);
+  }, [visible, bins]);
 
   const capturePhoto = async (fromCamera: boolean) => {
     setError(null);
@@ -135,7 +131,7 @@ export default function RequestPickupModal({
     const cm = parseFloat(volumeHeightCm.replace(',', '.'));
 
     if (!selectedBin) {
-      setError('Tong UIGM belum tersedia. Tarik refresh / cek migrasi 010.');
+      setError('Tong IoT UIGM belum tersedia. Jalankan migrasi 012 di Supabase.');
       return;
     }
     if (selectedBin.fillLevel >= 90) {

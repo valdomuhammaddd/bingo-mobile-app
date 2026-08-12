@@ -1,26 +1,11 @@
-// Lokasi Strategis Tempat Sampah Pintar di Palembang
-
+// Lokasi Strategis — thesis: hanya UIGM
 export const PALEMBANG_LOCATIONS = [
   {
     id: 1,
-    title: "MDP Super Store",
-    description: "Titik Jemput: Parkiran Utama",
-    latitude: -2.962734,
-    longitude: 104.740054,
-  },
-  {
-    id: 2,
-    title: "UIGM", 
-    description: "Titik Jemput: Gerbang Belakang",
+    title: "UIGM",
+    description: "Titik Jemput: Gerbang Utama",
     latitude: -2.962914,
     longitude: 104.740876,
-  },
-  {
-    id: 3,
-    title: "MTS Negeri 1 Palembang",
-    description: "Titik Jemput: Area Kantin", 
-    latitude: -2.963938,
-    longitude: 104.742034,
   },
 ];
 // Center koordinat Palembang untuk default map view

@@ -181,6 +181,7 @@ export interface Database {
           description: string;
           photo_url: string | null;
           status: string;
+          admin_reply: string | null;
           created_at: string;
           resolved_at: string | null;
         };
@@ -190,12 +191,38 @@ export interface Database {
           description: string;
           photo_url?: string | null;
           status?: string;
+          admin_reply?: string | null;
           resolved_at?: string | null;
         };
         Update: {
           status?: string;
           resolved_at?: string | null;
           photo_url?: string | null;
+          admin_reply?: string | null;
+        };
+        Relationships: [];
+      };
+      admin_driver_messages: {
+        Row: {
+          id: string;
+          admin_id: string | null;
+          driver_id: string | null;
+          message: string;
+          created_at: string;
+          read_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          admin_id?: string | null;
+          driver_id?: string | null;
+          message: string;
+          created_at?: string;
+          read_at?: string | null;
+        };
+        Update: {
+          message?: string;
+          read_at?: string | null;
+          driver_id?: string | null;
         };
         Relationships: [];
       };

@@ -96,9 +96,8 @@ export default function UserHomeScreen() {
   }, [fetchBins, subscribeToBins]);
 
   const monitoredBins = useMemo(() => {
-    return [...bins]
-      .sort((a, b) => b.fillLevel - a.fillLevel)
-      .slice(0, 4);
+    // Thesis: hanya 1 tong IoT real
+    return bins.slice(0, 1);
   }, [bins]);
 
   const criticalBin = useMemo(

@@ -8,15 +8,11 @@ import { THESIS_BIN_ID } from '@/constants/palembangLocations';
 type SmartBinRow = Database['public']['Tables']['smart_bins']['Row'];
 type NotificationCallback = (bin: SmartBin) => void;
 
-/** Thesis scope: hanya 1 tong UIGM. */
+/** Hanya 1 tong IoT real — tidak ada mock / multi-lokasi. */
 export function isIgmCampusBin(
   row: Pick<SmartBinRow, 'id' | 'name' | 'address'> | SmartBin
 ): boolean {
-  if ('id' in row && row.id === THESIS_BIN_ID) return true;
-  const haystack = `${row.name ?? ''} ${'address' in row ? row.address ?? '' : ''} ${
-    'location' in row && row.location?.address ? row.location.address : ''
-  }`.toUpperCase();
-  return haystack.includes('UIGM') || haystack.includes('INDO GLOBAL');
+  return 'id' in row && row.id === THESIS_BIN_ID;
 }
 
 interface BinState {
@@ -115,33 +111,30 @@ export const useBinStore = create<BinState>((set, get) => ({
     set({ isLoading: true, error: null });
 
     try {
+      // Strict: 1 tong IoT real — exclude mock/maintenance
       const { data, error } = await supabase
         .from('smart_bins')
         .select('*')
         .eq('id', THESIS_BIN_ID)
-        .order('fill_level', { ascending: false });
+        .neq('status', 'maintenance')
+        .maybeSingle();
 
       if (error) throw error;
 
-      // Fallback: kalau migrasi 010 belum dijalankan, cari 1 tong UIGM
-      let rows = data ?? [];
-      if (rows.length === 0) {
-        const { data: fallback } = await supabase
-          .from('smart_bins')
-          .select('*')
-          .or('name.ilike.%UIGM%,address.ilike.%UIGM%,address.ilike.%Indo Global%')
-          .order('fill_level', { ascending: false })
-          .limit(1);
-        rows = fallback ?? [];
-      }
-
-      const bins = rows.filter(isIgmCampusBin).map(mapRowToSmartBin).slice(0, 1);
-      set({ bins, isLoading: false, error: null });
+      const bins = data ? [mapRowToSmartBin(data)] : [];
+      set({
+        bins,
+        isLoading: false,
+        error:
+          bins.length === 0
+            ? `Tong IoT ${THESIS_BIN_ID} belum ada. Jalankan migrasi 012 di Supabase.`
+            : null,
+      });
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Gagal memuat data tempat sampah';
       console.error('[BinStore] fetchBins:', message);
-      set({ error: message, isLoading: false });
+      set({ error: message, isLoading: false, bins: [] });
     }
   },
 
@@ -161,47 +154,30 @@ export const useBinStore = create<BinState>((set, get) => ({
           event: '*',
           schema: 'public',
           table: 'smart_bins',
+          filter: `id=eq.${THESIS_BIN_ID}`,
         },
         (payload) => {
           if (payload.eventType === 'DELETE') {
-            const oldRow = payload.old as Partial<SmartBinRow>;
-            if (oldRow.id) {
-              set((state) => ({
-                bins: state.bins.filter((b) => b.id !== oldRow.id),
-                selectedBin:
-                  state.selectedBin?.id === oldRow.id ? null : state.selectedBin,
-              }));
-            }
+            set({ bins: [], selectedBin: null });
             return;
           }
 
           const row = payload.new as SmartBinRow;
-          if (!row?.id) return;
-          // Abaikan update tong selain titik UIGM thesis
-          if (row.id !== THESIS_BIN_ID && !isIgmCampusBin(row)) return;
-          // Hanya simpan 1 tong di state
-          if (row.id !== THESIS_BIN_ID && get().bins.every((b) => b.id !== row.id)) {
-            // Abaikan tong baru selain thesis id jika sudah ada tong thesis
-            if (get().bins.some((b) => b.id === THESIS_BIN_ID)) return;
+          if (!row?.id || row.id !== THESIS_BIN_ID) return;
+          if (row.status === 'maintenance') {
+            set({ bins: [], selectedBin: null });
+            return;
           }
 
           const mapped = mapRowToSmartBin(row);
           const oldBin = get().bins.find((b) => b.id === mapped.id);
 
-          set((state) => {
-            const exists = state.bins.some((b) => b.id === mapped.id);
-            const bins = exists
-              ? state.bins.map((b) => (b.id === mapped.id ? mapped : b))
-              : [mapped, ...state.bins];
-
-            return {
-              bins,
-              selectedBin:
-                state.selectedBin?.id === mapped.id ? mapped : state.selectedBin,
-            };
+          set({
+            bins: [mapped],
+            selectedBin:
+              get().selectedBin?.id === mapped.id ? mapped : get().selectedBin,
           });
 
-          // Notify when crossing critical threshold
           if (
             mapped.fillLevel >= 90 &&
             oldBin &&
@@ -220,7 +196,7 @@ export const useBinStore = create<BinState>((set, get) => ({
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
           set({ isSubscribed: true });
-          console.log('[BinStore] Realtime subscribed');
+          console.log('[BinStore] Realtime subscribed →', THESIS_BIN_ID);
         }
         if (status === 'CHANNEL_ERROR') {
           set({
@@ -241,16 +217,22 @@ export const useBinStore = create<BinState>((set, get) => ({
     set({ _channel: null, isSubscribed: false });
   },
 
-  setBins: (bins) => set({ bins }),
+  setBins: (bins) =>
+    set({ bins: bins.filter((b) => b.id === THESIS_BIN_ID).slice(0, 1) }),
 
   updateBin: (binId, updates) => {
+    if (binId !== THESIS_BIN_ID) return;
     set((state) => {
       const updatedBins = state.bins.map((bin) =>
         bin.id === binId ? { ...bin, ...updates } : bin
       );
 
       const updatedBin = updatedBins.find((b) => b.id === binId);
-      if (updatedBin && updatedBin.fillLevel >= 90 && updates.fillLevel !== undefined) {
+      if (
+        updatedBin &&
+        updatedBin.fillLevel >= 90 &&
+        updates.fillLevel !== undefined
+      ) {
         const oldBin = state.bins.find((b) => b.id === binId);
         if (oldBin && oldBin.fillLevel < 90) {
           state.notificationCallbacks.forEach((callback) => {
@@ -268,6 +250,7 @@ export const useBinStore = create<BinState>((set, get) => ({
   },
 
   emptyBin: (binId) => {
+    if (binId !== THESIS_BIN_ID) return;
     set((state) => ({
       bins: state.bins.map((bin) =>
         bin.id === binId
@@ -279,9 +262,10 @@ export const useBinStore = create<BinState>((set, get) => ({
 
   selectBin: (binId) =>
     set((state) => ({
-      selectedBin: binId
-        ? state.bins.find((bin) => bin.id === binId) || null
-        : null,
+      selectedBin:
+        binId && binId === THESIS_BIN_ID
+          ? state.bins.find((bin) => bin.id === binId) || null
+          : null,
     })),
 
   getNearbyBins: (location, radiusKm = 5) => {
@@ -296,7 +280,6 @@ export const useBinStore = create<BinState>((set, get) => ({
   getTopCriticalOrNearby: (location, limit = 3) => {
     const bins = [...get().bins];
     bins.sort((a, b) => {
-      // Critical first, then by fill level, then by distance if location known
       if (a.fillLevel >= 90 && b.fillLevel < 90) return -1;
       if (b.fillLevel >= 90 && a.fillLevel < 90) return 1;
       if (b.fillLevel !== a.fillLevel) return b.fillLevel - a.fillLevel;
@@ -308,7 +291,7 @@ export const useBinStore = create<BinState>((set, get) => ({
       }
       return 0;
     });
-    return bins.slice(0, limit);
+    return bins.slice(0, Math.min(limit, 1));
   },
 
   registerNotificationCallback: (callback) =>

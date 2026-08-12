@@ -34,6 +34,11 @@ import { Task } from '@/types';
 import { formatFillLevel } from '@/utils/binHelpers';
 import { publishDriverLocation } from '@/services/driverLocation';
 import { notificationService } from '@/services/notificationService';
+import {
+  fetchAwarenessForDriver,
+  markAwarenessRead,
+  type AwarenessMessage,
+} from '@/services/adminDriverAwareness';
 
 /** Thesis: sopir must complete pickup within 1 hour after accept */
 const SLA_MS = 60 * 60 * 1000;
@@ -104,8 +109,18 @@ export default function CollectorDashboardScreen() {
     message: string;
     variant: 'success' | 'error' | 'info';
   } | null>(null);
+  const [awareness, setAwareness] = useState<AwarenessMessage[]>([]);
   // Tracks the highest SLA-reminder index already fired per task (avoid spam).
   const slaFiredRef = useRef<Record<string, number>>({});
+
+  const loadAwareness = async () => {
+    if (!user?.id) return;
+    try {
+      setAwareness(await fetchAwarenessForDriver(user.id));
+    } catch (e) {
+      console.warn('[Collector] awareness', e);
+    }
+  };
 
   useEffect(() => {
     fetchTasks();
@@ -114,6 +129,7 @@ export default function CollectorDashboardScreen() {
     subscribeToBins();
     // Non-blocking GPS ping for admin map
     publishDriverLocation(user?.id);
+    void loadAwareness();
   }, [fetchTasks, subscribeToTasks, fetchBins, subscribeToBins, user?.id]);
 
   useEffect(() => {
@@ -167,7 +183,10 @@ export default function CollectorDashboardScreen() {
   // Refresh driver pin periodically while dashboard is open (still non-blocking)
   useEffect(() => {
     if (!user?.id) return;
-    const id = setInterval(() => publishDriverLocation(user.id), 90_000);
+    const id = setInterval(() => {
+      publishDriverLocation(user.id);
+      void loadAwareness();
+    }, 60_000);
     return () => clearInterval(id);
   }, [user?.id]);
 
@@ -175,6 +194,7 @@ export default function CollectorDashboardScreen() {
   const inProgressTasks = tasks.filter((t) => t.status === 'in-progress');
   const completedTasks = tasks.filter((t) => t.status === 'completed');
   const criticalBins = getCriticalBins();
+  const unreadAwareness = awareness.filter((m) => !m.read_at);
 
   const tabTasks =
     selectedTab === 'new'
@@ -186,7 +206,7 @@ export default function CollectorDashboardScreen() {
   const onRefresh = async () => {
     setRefreshing(true);
     publishDriverLocation(user?.id);
-    await Promise.all([fetchTasks(), fetchBins()]);
+    await Promise.all([fetchTasks(), fetchBins(), loadAwareness()]);
     setRefreshing(false);
   };
 
@@ -309,6 +329,45 @@ export default function CollectorDashboardScreen() {
             variant={notice?.variant}
             onDismiss={() => setNotice(null)}
           />
+
+          {awareness.length > 0 ? (
+            <GlassCard variant="obsidian" padding="md" style={{ marginBottom: 12 }}>
+              <View style={styles.metricHead}>
+                <AlertCircle size={14} color="#F59E0B" />
+                <Text style={styles.metricLabel}>
+                  AWARENESS ADMIN
+                  {unreadAwareness.length
+                    ? ` · ${unreadAwareness.length} baru`
+                    : ''}
+                </Text>
+              </View>
+              {awareness.slice(0, 5).map((m) => (
+                <TouchableOpacity
+                  key={m.id}
+                  style={{ marginTop: 10 }}
+                  onPress={() => {
+                    void markAwarenessRead(m.id).then(() => loadAwareness());
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: m.read_at ? '#9CA3AF' : '#fff',
+                      fontWeight: m.read_at ? '500' : '700',
+                      fontSize: 13,
+                      lineHeight: 18,
+                    }}
+                  >
+                    {m.message}
+                  </Text>
+                  <Text style={{ color: '#717972', fontSize: 11, marginTop: 2 }}>
+                    {m.driver_id ? 'Langsung ke Anda' : 'Broadcast'} ·{' '}
+                    {new Date(m.created_at).toLocaleString('id-ID')}
+                    {!m.read_at ? ' · ketuk untuk tandai dibaca' : ''}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </GlassCard>
+          ) : null}
 
           {/* Metric strip */}
           <View style={styles.metricsRow}>

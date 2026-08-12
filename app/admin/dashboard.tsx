@@ -26,6 +26,8 @@ import {
   ChevronDown,
   ChevronUp,
   MailCheck,
+  Users,
+  Megaphone,
 } from 'lucide-react-native';
 import { ConfirmModal, NoticeBanner } from '@/components';
 import { OsmMap } from '@/components/OsmMap';
@@ -33,6 +35,11 @@ import { useAuthStore } from '@/stores/authStore';
 import { useBinStore } from '@/stores/binStore';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { UNIVERSITAS_IGM } from '@/constants/palembangLocations';
+import {
+  fetchAwarenessForAdmin,
+  sendAwarenessMessage,
+  type AwarenessMessage,
+} from '@/services/adminDriverAwareness';
 
 type ComplaintRow = {
   id: string;
@@ -47,9 +54,14 @@ type ComplaintRow = {
 type DriverPin = {
   id: string;
   name: string;
-  lat: number;
-  lng: number;
+  lat: number | null;
+  lng: number | null;
+  updatedAt: string | null;
+  online: boolean;
 };
+
+/** Petugas dianggap online jika GPS ping < 3 menit */
+const ONLINE_MS = 3 * 60 * 1000;
 
 const C = {
   bg: '#f8f9fa',
@@ -61,6 +73,7 @@ const C = {
   border: 'rgba(25,28,29,0.1)',
   danger: '#ba1a1a',
   driver: '#2563EB',
+  warn: '#F59E0B',
 };
 
 /**
@@ -78,11 +91,15 @@ export default function AdminDashboardScreen() {
   const subscribeToBins = useBinStore((s) => s.subscribeToBins);
   const isSubscribed = useBinStore((s) => s.isSubscribed);
 
-  const [tab, setTab] = useState<'monitoring' | 'complaints' | 'account'>(
-    'monitoring'
-  );
+  const [tab, setTab] = useState<
+    'monitoring' | 'sopir' | 'complaints' | 'account'
+  >('monitoring');
   const [complaints, setComplaints] = useState<ComplaintRow[]>([]);
   const [drivers, setDrivers] = useState<DriverPin[]>([]);
+  const [awareness, setAwareness] = useState<AwarenessMessage[]>([]);
+  const [awarenessDraft, setAwarenessDraft] = useState('');
+  const [awarenessTarget, setAwarenessTarget] = useState<string | 'all'>('all');
+  const [awarenessBusy, setAwarenessBusy] = useState(false);
   const [loadingComplaints, setLoadingComplaints] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -127,22 +144,37 @@ export default function AdminDashboardScreen() {
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, name, lat, lng, role')
-        .eq('role', 'collector')
-        .not('lat', 'is', null)
-        .not('lng', 'is', null);
+        .select('id, name, lat, lng, role, updated_at')
+        .eq('role', 'collector');
       if (error) throw error;
-      const pins: DriverPin[] = (data ?? [])
-        .filter((d) => d.lat != null && d.lng != null)
-        .map((d) => ({
+      const now = Date.now();
+      const pins: DriverPin[] = (data ?? []).map((d) => {
+        const updatedAt = d.updated_at ?? null;
+        const age = updatedAt ? now - new Date(updatedAt).getTime() : Infinity;
+        return {
           id: d.id,
           name: d.name || 'Petugas',
-          lat: Number(d.lat),
-          lng: Number(d.lng),
-        }));
+          lat: d.lat != null ? Number(d.lat) : null,
+          lng: d.lng != null ? Number(d.lng) : null,
+          updatedAt,
+          online: age < ONLINE_MS,
+        };
+      });
       setDrivers(pins);
     } catch (e) {
       console.warn('[Admin] loadDrivers', e);
+    }
+  }, []);
+
+  const loadAwareness = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      setAwareness([]);
+      return;
+    }
+    try {
+      setAwareness(await fetchAwarenessForAdmin());
+    } catch (e) {
+      console.warn('[Admin] loadAwareness', e);
     }
   }, []);
 
@@ -151,25 +183,34 @@ export default function AdminDashboardScreen() {
     subscribeToBins();
     void loadComplaints();
     void loadDrivers();
-  }, [fetchBins, subscribeToBins, loadComplaints, loadDrivers]);
+    void loadAwareness();
+  }, [fetchBins, subscribeToBins, loadComplaints, loadDrivers, loadAwareness]);
 
-  // Soft refresh driver pins while admin keeps monitoring tab open
+  // Soft refresh driver pins while admin keeps monitoring/sopir tab open
   useEffect(() => {
-    if (tab !== 'monitoring') return;
-    const id = setInterval(() => void loadDrivers(), 45_000);
+    if (tab !== 'monitoring' && tab !== 'sopir') return;
+    const id = setInterval(() => {
+      void loadDrivers();
+      void loadAwareness();
+    }, 30_000);
     return () => clearInterval(id);
-  }, [tab, loadDrivers]);
+  }, [tab, loadDrivers, loadAwareness]);
 
   const critical = bins.filter((b) => b.fillLevel >= 90);
+  const onlineDrivers = drivers.filter((d) => d.online);
   const sortedBins = bins.slice().sort((a, b) => b.fillLevel - a.fillLevel);
+  const mapDrivers = drivers.filter(
+    (d): d is DriverPin & { lat: number; lng: number } =>
+      d.lat != null && d.lng != null
+  );
 
   const mapCenter = sortedBins[0]
     ? {
         latitude: sortedBins[0].location.latitude,
         longitude: sortedBins[0].location.longitude,
       }
-    : drivers[0]
-      ? { latitude: drivers[0].lat, longitude: drivers[0].lng }
+    : mapDrivers[0]
+      ? { latitude: mapDrivers[0].lat, longitude: mapDrivers[0].lng }
       : {
           latitude: UNIVERSITAS_IGM.latitude,
           longitude: UNIVERSITAS_IGM.longitude,
@@ -183,21 +224,57 @@ export default function AdminDashboardScreen() {
       title: `Tong · ${b.name} · ${b.fillLevel}%`,
       color: b.fillLevel >= 90 ? '#ba1a1a' : b.fillLevel >= 70 ? '#F59E0B' : '#2ECC71',
     })),
-    ...drivers.map((d) => ({
+    ...mapDrivers.map((d) => ({
       id: `driver-${d.id}`,
       latitude: d.lat,
       longitude: d.lng,
-      title: `Petugas · ${d.name}`,
-      color: C.driver,
+      title: `Petugas · ${d.name}${d.online ? ' · ONLINE' : ''}`,
+      color: d.online ? C.driver : C.muted,
     })),
   ];
 
   const onRefresh = async () => {
     setRefreshing(true);
     try {
-      await Promise.all([fetchBins(), loadComplaints(), loadDrivers()]);
+      await Promise.all([
+        fetchBins(),
+        loadComplaints(),
+        loadDrivers(),
+        loadAwareness(),
+      ]);
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const sendAwareness = async () => {
+    if (!user?.id) {
+      setNotice('Sesi admin tidak valid.');
+      return;
+    }
+    const text = awarenessDraft.trim();
+    if (!text) {
+      setNotice('Tulis pesan awareness untuk petugas.');
+      return;
+    }
+    setAwarenessBusy(true);
+    try {
+      await sendAwarenessMessage({
+        adminId: user.id,
+        message: text,
+        driverId: awarenessTarget === 'all' ? null : awarenessTarget,
+      });
+      setAwarenessDraft('');
+      setNotice('Pesan awareness terkirim ke petugas.');
+      await loadAwareness();
+    } catch (e) {
+      setNotice(
+        e instanceof Error
+          ? e.message
+          : 'Gagal kirim awareness (jalankan migrasi 011 di Supabase)'
+      );
+    } finally {
+      setAwarenessBusy(false);
     }
   };
 
@@ -285,7 +362,16 @@ export default function AdminDashboardScreen() {
         >
           <Radio size={16} color={tab === 'monitoring' ? '#fff' : C.muted} />
           <Text style={[styles.tabText, tab === 'monitoring' && styles.tabTextActive]}>
-            Monitoring IoT
+            IoT
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tab, tab === 'sopir' && styles.tabActive]}
+          onPress={() => setTab('sopir')}
+        >
+          <Megaphone size={16} color={tab === 'sopir' ? '#fff' : C.muted} />
+          <Text style={[styles.tabText, tab === 'sopir' && styles.tabTextActive]}>
+            Sopir
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
@@ -297,7 +383,7 @@ export default function AdminDashboardScreen() {
             color={tab === 'complaints' ? '#fff' : C.muted}
           />
           <Text style={[styles.tabText, tab === 'complaints' && styles.tabTextActive]}>
-            Pengaduan ({complaints.length})
+            Aduan
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
@@ -332,20 +418,35 @@ export default function AdminDashboardScreen() {
             <View style={styles.statsRow}>
               <View style={styles.statCard}>
                 <Text style={styles.statNum}>{bins.length}</Text>
-                <Text style={styles.statLabel}>Tong live (UIGM)</Text>
+                <Text style={styles.statLabel}>Tong UIGM</Text>
               </View>
               <View style={[styles.statCard, critical.length ? styles.statWarn : null]}>
                 <Text style={styles.statNum}>{critical.length}</Text>
-                <Text style={styles.statLabel}>Kritis ≥90%</Text>
+                <Text style={styles.statLabel}>Penuh ≥90%</Text>
               </View>
               <View style={styles.statCard}>
-                <Text style={styles.statNum}>{drivers.length}</Text>
-                <Text style={styles.statLabel}>Petugas GPS</Text>
+                <Text style={styles.statNum}>{onlineDrivers.length}</Text>
+                <Text style={styles.statLabel}>Sopir online</Text>
               </View>
             </View>
 
+            {critical.length > 0 ? (
+              <View style={styles.alertBox}>
+                <Trash2 size={18} color="#fff" />
+                <View style={styles.flex1}>
+                  <Text style={styles.alertTitle}>Awareness: tong penuh</Text>
+                  <Text style={styles.alertBody}>
+                    {critical
+                      .map((b) => `${b.name} ${b.fillLevel}%`)
+                      .join(' · ')}
+                    . Kirim perintah ke petugas di tab Sopir.
+                  </Text>
+                </View>
+              </View>
+            ) : null}
+
             <Text style={styles.section}>
-              Peta tong + petugas (hijau=tong · biru=driver)
+              Peta UIGM (hijau=tong · biru=sopir online)
             </Text>
             <OsmMap
               height={280}
@@ -354,15 +455,44 @@ export default function AdminDashboardScreen() {
               zoom={16}
             />
 
-            <Text style={[styles.section, { marginTop: 16 }]}>Daftar isi tong</Text>
+            <Text style={[styles.section, { marginTop: 16 }]}>
+              Sopir online / offline
+            </Text>
+            {drivers.length === 0 ? (
+              <Text style={styles.mutedCenter}>Belum ada akun petugas.</Text>
+            ) : (
+              drivers.map((d) => (
+                <View key={d.id} style={styles.binRow}>
+                  <Users size={18} color={d.online ? C.driver : C.muted} />
+                  <View style={styles.flex1}>
+                    <Text style={styles.binName}>{d.name}</Text>
+                    <Text style={styles.muted}>
+                      {d.online
+                        ? 'ONLINE · GPS aktif'
+                        : 'OFFLINE · belum ping GPS'}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.dot,
+                      { backgroundColor: d.online ? C.mint : C.muted },
+                    ]}
+                  />
+                </View>
+              ))
+            )}
+
+            <Text style={[styles.section, { marginTop: 16 }]}>
+              Isi tong UIGM
+            </Text>
             {binsLoading && bins.length === 0 ? (
               <ActivityIndicator color={C.mint} style={{ marginVertical: 24 }} />
             ) : bins.length === 0 ? (
               <View style={styles.empty}>
                 <Trash2 size={36} color={C.muted} />
-                <Text style={styles.emptyTitle}>Tidak ada tong</Text>
+                <Text style={styles.emptyTitle}>Tidak ada tong UIGM</Text>
                 <Text style={styles.mutedCenter}>
-                  Belum ada data smart_bins kampus IGM di Supabase. Tarik untuk muat ulang.
+                  Jalankan migrasi 010 di Supabase (bin-uigm-01).
                 </Text>
               </View>
             ) : (
@@ -386,6 +516,111 @@ export default function AdminDashboardScreen() {
                   >
                     {b.fillLevel}%
                   </Text>
+                </View>
+              ))
+            )}
+          </>
+        ) : tab === 'sopir' ? (
+          <>
+            <View style={styles.card}>
+              <View style={styles.brandRow}>
+                <Megaphone size={20} color={C.forest} />
+                <Text style={styles.cardTitle}>Awareness ke petugas</Text>
+              </View>
+              <Text style={[styles.body, { marginTop: 8 }]}>
+                Komunikasi admin ↔ sopir (broadcast atau 1 petugas). Contoh: “Tong
+                UIGM penuh, segera ambil.”
+              </Text>
+
+              {critical.length > 0 ? (
+                <Text style={[styles.muted, { marginTop: 8 }]}>
+                  Status penuh sekarang:{' '}
+                  {critical.map((b) => `${b.name} ${b.fillLevel}%`).join(', ')}
+                </Text>
+              ) : null}
+
+              <Text style={styles.replyLabel}>TUJUAN</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <TouchableOpacity
+                  style={[
+                    styles.chip,
+                    awarenessTarget === 'all' && styles.chipActive,
+                  ]}
+                  onPress={() => setAwarenessTarget('all')}
+                >
+                  <Text
+                    style={[
+                      styles.chipText,
+                      awarenessTarget === 'all' && styles.chipTextActive,
+                    ]}
+                  >
+                    Semua sopir
+                  </Text>
+                </TouchableOpacity>
+                {drivers.map((d) => (
+                  <TouchableOpacity
+                    key={d.id}
+                    style={[
+                      styles.chip,
+                      awarenessTarget === d.id && styles.chipActive,
+                    ]}
+                    onPress={() => setAwarenessTarget(d.id)}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        awarenessTarget === d.id && styles.chipTextActive,
+                      ]}
+                    >
+                      {d.name}
+                      {d.online ? ' · on' : ''}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+
+              <Text style={styles.replyLabel}>PESAN</Text>
+              <TextInput
+                style={styles.replyInput}
+                placeholder="Tulis perintah / awareness…"
+                placeholderTextColor={C.muted}
+                multiline
+                value={awarenessDraft}
+                onChangeText={setAwarenessDraft}
+              />
+              <TouchableOpacity
+                style={styles.resolveBtn}
+                disabled={awarenessBusy}
+                onPress={() => void sendAwareness()}
+              >
+                {awarenessBusy ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <View style={styles.btnRow}>
+                    <Send size={16} color="#fff" />
+                    <Text style={styles.resolveText}>Kirim ke petugas</Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+            </View>
+
+            <Text style={[styles.section, { marginTop: 8 }]}>Riwayat pesan</Text>
+            {awareness.length === 0 ? (
+              <Text style={styles.mutedCenter}>
+                Belum ada pesan. Jalankan migrasi 011 jika kirim gagal.
+              </Text>
+            ) : (
+              awareness.map((m) => (
+                <View key={m.id} style={styles.binRow}>
+                  <MessageSquare size={16} color={C.forest} />
+                  <View style={styles.flex1}>
+                    <Text style={styles.binName}>{m.message}</Text>
+                    <Text style={styles.muted}>
+                      {m.driver_id
+                        ? `Ke 1 petugas · ${new Date(m.created_at).toLocaleString('id-ID')}`
+                        : `Broadcast · ${new Date(m.created_at).toLocaleString('id-ID')}`}
+                    </Text>
+                  </View>
                 </View>
               ))
             )}
@@ -600,22 +835,22 @@ const styles = StyleSheet.create({
   },
   tabs: {
     flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 16,
+    gap: 6,
+    paddingHorizontal: 12,
     marginBottom: 8,
   },
   tab: {
     flex: 1,
     flexDirection: 'row',
-    gap: 8,
+    gap: 4,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 12,
+    paddingVertical: 10,
     borderRadius: 12,
     backgroundColor: '#EEF2F0',
   },
   tabActive: { backgroundColor: C.forest },
-  tabText: { fontWeight: '700', color: C.muted, fontSize: 13 },
+  tabText: { fontWeight: '700', color: C.muted, fontSize: 11 },
   tabTextActive: { color: '#fff' },
   padH: { paddingHorizontal: 16 },
   pad: { padding: 16, paddingBottom: 40 },
@@ -762,4 +997,27 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(16,185,129,0.35)',
   },
   resetOkText: { flex: 1, fontSize: 13, color: C.forest, lineHeight: 18 },
+  alertBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: C.danger,
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 14,
+  },
+  alertTitle: { color: '#fff', fontWeight: '800', fontSize: 14 },
+  alertBody: { color: 'rgba(255,255,255,0.92)', fontSize: 12, marginTop: 2, lineHeight: 17 },
+  dot: { width: 10, height: 10, borderRadius: 5 },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    backgroundColor: '#EEF2F0',
+    marginRight: 8,
+    marginBottom: 8,
+  },
+  chipActive: { backgroundColor: C.forest },
+  chipText: { fontSize: 12, fontWeight: '700', color: C.muted },
+  chipTextActive: { color: '#fff' },
 });
